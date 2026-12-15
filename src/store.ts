@@ -197,9 +197,10 @@ export function initStore(
     fs.writeFileSync(
       paths.secrets,
       "# Local secrets for MCP env expansion. Never commit this file.\n# KEY=value\n",
-      "utf8",
+      { encoding: "utf8", mode: 0o600 },
     );
   }
+  fs.chmodSync(paths.secrets, 0o600);
   const existingConfig = fs.existsSync(configPath(storeDir));
   const cfg = existingConfig ? loadConfig(storeDir) : defaultConfig(storeDir);
   if (!existingConfig) saveConfig(cfg);

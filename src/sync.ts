@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { ALL_TARGETS, CAPABILITIES, supports, targetPaths } from "./capabilities.js";
 import * as adapters from "./adapters/common.js";
-import { extractMcpServers, scrubSecrets } from "./merge-mcp.js";
+import { appendSecretHints, extractMcpServers, scrubSecrets } from "./merge-mcp.js";
+import { createMcpPreset, type McpPresetOptions } from "./mcp-presets.js";
 import {
   listStoreSkills,
   hashDir,
@@ -189,23 +190,41 @@ export function addSkillFromPath(skillDir: string, cfg: BridgeConfig): string {
   return id;
 }
 
+export function addMcpServers(
+  servers: McpServers,
+  source: string,
+  cfg: BridgeConfig,
+): string[] {
+  const { scrubbed, envHints } = scrubSecrets(servers);
+  appendSecretHints(storePaths(cfg.storeDir).secrets, source, envHints);
+  saveStoreMcp(cfg.storeDir, { ...loadStoreMcp(cfg.storeDir), ...scrubbed });
+  syncAll(cfg);
+  return Object.keys(scrubbed);
+}
+
 export function addMcpFromFile(file: string, cfg: BridgeConfig): string[] {
-  const raw = readJsonStrict<unknown>(path.resolve(file), {});
+  const resolved = path.resolve(file);
+  const raw = readJsonStrict<unknown>(resolved, {});
   let servers = extractMcpServers(raw);
   if (Object.keys(servers).length === 0 && raw && typeof raw === "object") {
     const server = raw as Record<string, unknown>;
     if (server.command || server.url) {
-      const id = path.basename(file, path.extname(file));
+      const id = path.basename(resolved, path.extname(resolved));
       servers = { [id]: server as McpServers[string] };
     }
   }
   if (Object.keys(servers).length === 0) {
     throw new Error(`No MCP servers found in ${file}`);
   }
-  const { scrubbed } = scrubSecrets(servers);
-  saveStoreMcp(cfg.storeDir, { ...loadStoreMcp(cfg.storeDir), ...scrubbed });
-  syncAll(cfg);
-  return Object.keys(scrubbed);
+  return addMcpServers(servers, "direct file", cfg);
+}
+
+export function addMcpPreset(
+  preset: string,
+  options: McpPresetOptions,
+  cfg: BridgeConfig,
+): string[] {
+  return addMcpServers(createMcpPreset(preset, options), `preset ${preset}`, cfg);
 }
 
 export function addMcpFromTarget(from: TargetId, cfg: BridgeConfig): string[] {

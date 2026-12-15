@@ -19,7 +19,7 @@ export const CAPABILITIES: Record<TargetId, TargetCapabilities> = {
     mcp: true,
     hooks: false,
     notes:
-      "Skills: ~/.agents/skills. MCP: context_servers in ~/.config/zed/settings.json. External ACP agents still use their own skill/MCP dirs.",
+      "Shared skills: ~/.agents/skills (consumed by Zed personal skills and OpenClaw; no separate OpenClaw target). Zed MCP: context_servers in ~/.config/zed/settings.json. External ACP agents still use their own skill/MCP dirs.",
   },
 };
 

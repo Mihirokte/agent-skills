@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { McpServer, McpServers } from "./types.js";
 
 const SECRET_KEY = /(?:key|token|secret|password|passwd|api[_-]?key|auth|credential)/i;
@@ -19,12 +20,17 @@ export function scrubSecrets(servers: McpServers): {
     if (server.env) {
       const env: Record<string, string> = {};
       for (const [k, v] of Object.entries(server.env)) {
+        if (/[\r\n=]/.test(k)) {
+          throw new Error(`MCP environment key must not contain line breaks or equals: ${JSON.stringify(k)}`);
+        }
         if (PLACEHOLDER.test(v)) {
           env[k] = v;
           continue;
         }
         if (SECRET_KEY.test(k) || SECRET_VALUE.test(v)) {
-          const hint = `${name.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_${k.toUpperCase()}`;
+          const hint = `${name.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_${k
+            .toUpperCase()
+            .replace(/[^A-Z0-9]+/g, "_")}`;
           env[k] = `\${${hint}}`;
           envHints[hint] = v;
         } else {
@@ -116,6 +122,36 @@ export function parseSecretsEnv(file: string): Record<string, string> {
     out[t.slice(0, i).trim()] = t.slice(i + 1).trim();
   }
   return out;
+}
+
+/** Append newly scrubbed values to the machine-local secrets file. */
+export function appendSecretHints(
+  file: string,
+  source: string,
+  hints: Record<string, string>,
+): void {
+  if (Object.keys(hints).length === 0) return;
+  const previous = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const lines = Object.entries(hints)
+    .filter(([, value]) => value !== "(redacted from url)")
+    .filter(([key]) => !previous.split(/\r?\n/).some((line) => line.startsWith(`${key}=`)))
+    .map(([key, value]) => {
+      if (!/^[A-Z0-9_]+$/.test(key)) {
+        throw new Error(`Secret key must contain only uppercase letters, numbers, and underscores: ${JSON.stringify(key)}`);
+      }
+      if (/[\r\n]/.test(value)) {
+        throw new Error(`Secret value for ${key} must not contain line breaks`);
+      }
+      return `${key}=${value}`;
+    });
+  if (lines.length === 0) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const safeSource = source.replace(/[\r\n]+/g, " ");
+  fs.appendFileSync(file, `\n# imported from ${safeSource}\n${lines.join("\n")}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  fs.chmodSync(file, 0o600);
 }
 
 /** Merge by server name; incoming wins on conflict. */

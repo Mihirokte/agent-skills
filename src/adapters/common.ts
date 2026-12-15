@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { targetPaths } from "../capabilities.js";
 import {
+  appendSecretHints,
   expandEnv,
   extractMcpServers,
   parseSecretsEnv,
@@ -320,22 +321,6 @@ function stableJson(value: unknown): string {
       .join(",")}}`;
   }
   return JSON.stringify(value);
-}
-
-function appendSecretHints(
-  file: string,
-  target: TargetId,
-  hints: Record<string, string>,
-): void {
-  if (Object.keys(hints).length === 0) return;
-  const previous = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  const lines = Object.entries(hints)
-    .filter(([, value]) => value !== "(redacted from url)")
-    .filter(([key]) => !previous.includes(`${key}=`))
-    .map(([key, value]) => `${key}=${value}`);
-  if (lines.length > 0) {
-    fs.appendFileSync(file, `\n# imported from ${target}\n${lines.join("\n")}\n`);
-  }
 }
 
 function removeMeta(dir: string): void {

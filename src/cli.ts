@@ -16,6 +16,7 @@ import {
 import {
   addMcpFromFile,
   addMcpFromTarget,
+  addMcpPreset,
   addPortableHook,
   addSkillFromPath,
   removeSkill,
@@ -43,7 +44,9 @@ function ensureStore(store: string) {
 
 program
   .name("agent-bridge")
-  .description("Sync skills, MCP servers, and hooks across Cursor CLI, Kiro CLI, and Zed Agent")
+  .description(
+    "Distribute skills, MCP server definitions, and hooks across Cursor CLI, Kiro CLI, and Zed Agent",
+  )
   .version("0.3.1")
   .option("-s, --store <dir>", "canonical store directory", defaultStore());
 
@@ -142,7 +145,7 @@ program
 
 const add = program
   .command("add")
-  .description("Add a skill, MCP server, or portable hook and push");
+  .description("Add configuration to the canonical store and push it; does not start agents or servers");
 
 add
   .command("skill")
@@ -156,9 +159,21 @@ add
 
 add
   .command("mcp")
+  .description("Add an MCP definition from a file, target, or built-in local preset")
   .argument("[file]", "JSON file with mcpServers or a single server object")
   .option("--from <target>", "import MCP list from cursor|kiro")
+  .option("--preset <name>", "local preset: prism|latex|openclaw")
+  .option("--project-dir <dir>", "local MCP server project (required by prism and latex)")
+  .option("--base-path <dir>", "LaTeX file root (required by latex)")
+  .addHelpText(
+    "after",
+    `\nExamples:\n  agent-bridge add mcp ./servers.json\n  agent-bridge add mcp --from kiro\n  agent-bridge add mcp --preset prism --project-dir <dir>\n  agent-bridge add mcp --preset latex --project-dir <dir> --base-path <dir>\n  agent-bridge add mcp --preset openclaw\n\nPresets only store and distribute MCP configuration; they do not start servers.`,
+  )
   .action((file: string | undefined, opts, cmd) => {
+    const sources = [Boolean(file), Boolean(opts.from), Boolean(opts.preset)].filter(Boolean);
+    if (sources.length !== 1) {
+      cmd.error("Provide exactly one of a file, --from cursor|kiro, or --preset prism|latex|openclaw");
+    }
     const store = storeDir(cmd);
     ensureStore(store);
     const cfg = loadConfig(store);
@@ -169,11 +184,16 @@ add
       console.log(`Imported MCP from ${from}: ${ids.join(", ") || "(none)"}`);
       return;
     }
-    if (!file) {
-      console.error("Provide a file or --from cursor|kiro");
-      process.exit(1);
+    if (opts.preset) {
+      const ids = addMcpPreset(
+        opts.preset,
+        { projectDir: opts.projectDir, basePath: opts.basePath },
+        cfg,
+      );
+      console.log(`Added MCP preset ${opts.preset}: ${ids.join(", ")}`);
+      return;
     }
-    const ids = addMcpFromFile(file, cfg);
+    const ids = addMcpFromFile(file!, cfg);
     console.log(`Added MCP: ${ids.join(", ")}`);
   });
 

@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { targetPaths } from "./capabilities.js";
+import { ALL_TARGETS, CAPABILITIES, targetPaths } from "./capabilities.js";
+import { parseSecretsEnv } from "./merge-mcp.js";
 import {
   initStore,
   loadConfig,
@@ -13,7 +14,13 @@ import {
   savePortableHooks,
   storePaths,
 } from "./store.js";
-import { removeSkill, statusReport, syncAll } from "./sync.js";
+import {
+  addMcpFromFile,
+  addMcpPreset,
+  removeSkill,
+  statusReport,
+  syncAll,
+} from "./sync.js";
 import type { PortableHook } from "./types.js";
 
 function fixture() {
@@ -63,6 +70,7 @@ test("init seeds bundled skills once and preserves configuration", () => {
   const store = path.join(root, "store");
   try {
     const cfg = initStore(store);
+    assert.equal(fs.statSync(storePaths(store).secrets).mode & 0o777, 0o600);
     assert.ok(
       fs.existsSync(path.join(storePaths(store).skills, "agent-bridge", "SKILL.md")),
     );
@@ -73,7 +81,9 @@ test("init seeds bundled skills once and preserves configuration", () => {
       "keep\n",
     );
 
+    fs.chmodSync(storePaths(store).secrets, 0o644);
     initStore(store);
+    assert.equal(fs.statSync(storePaths(store).secrets).mode & 0o777, 0o600);
     assert.equal(loadConfig(store).targets.kiro.enabled, false);
     assert.equal(
       fs.readFileSync(
@@ -165,6 +175,193 @@ test("scrubs MCP secrets and materializes JSON to Cursor and Kiro", () => {
       {},
     );
     assert.ok((kiro.mcpServers as Record<string, unknown>).demo);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("direct-file MCP imports persist scrubbed secret hints locally", () => {
+  const f = fixture();
+  try {
+    const input = path.join(f.root, "direct.json");
+    fs.writeFileSync(
+      input,
+      JSON.stringify({
+        mcpServers: {
+          direct: {
+            command: "node",
+            args: ["server.js"],
+            env: { API_TOKEN: "direct-file-secret" },
+          },
+        },
+      }),
+    );
+
+    assert.deepEqual(addMcpFromFile(input, f.cfg), ["direct"]);
+    const canonical = JSON.stringify(loadStoreMcp(f.store));
+    const secrets = fs.readFileSync(storePaths(f.store).secrets, "utf8");
+    assert.match(canonical, /\$\{DIRECT_API_TOKEN\}/);
+    assert.doesNotMatch(canonical, /direct-file-secret/);
+    assert.match(secrets, /^DIRECT_API_TOKEN=direct-file-secret$/m);
+    assert.equal(fs.statSync(storePaths(f.store).secrets).mode & 0o777, 0o600);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("direct-file MCP imports reject multiline secrets without injecting keys", () => {
+  const f = fixture();
+  try {
+    const input = path.join(f.root, "malicious.json");
+    fs.writeFileSync(
+      input,
+      JSON.stringify({
+        mcpServers: {
+          malicious: {
+            command: "node",
+            env: { API_KEY: "aaa\nINJECTED_KEY=pwned" },
+          },
+        },
+      }),
+    );
+
+    assert.throws(
+      () => addMcpFromFile(input, f.cfg),
+      /Secret value for MALICIOUS_API_KEY must not contain line breaks/,
+    );
+    assert.equal(parseSecretsEnv(storePaths(f.store).secrets).INJECTED_KEY, undefined);
+    assert.equal(loadStoreMcp(f.store).malicious, undefined);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("direct-file MCP imports reject unsafe environment keys", () => {
+  const f = fixture();
+  try {
+    const input = path.join(f.root, "malicious-key.json");
+    fs.writeFileSync(
+      input,
+      JSON.stringify({
+        mcpServers: {
+          malicious: {
+            command: "node",
+            env: { "API_KEY\nINJECTED_KEY": "pwned" },
+          },
+        },
+      }),
+    );
+
+    assert.throws(
+      () => addMcpFromFile(input, f.cfg),
+      /MCP environment key must not contain line breaks or equals/,
+    );
+    assert.equal(parseSecretsEnv(storePaths(f.store).secrets).INJECTED_KEY, undefined);
+    assert.equal(loadStoreMcp(f.store).malicious, undefined);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("adds the PRISM MCP preset from a normalized local project path", () => {
+  const f = fixture();
+  try {
+    const project = path.join(f.root, "prism project");
+    const entrypoint = path.join(project, "packages", "mcp-server", "dist", "cli.js");
+    fs.mkdirSync(path.dirname(entrypoint), { recursive: true });
+    fs.writeFileSync(entrypoint, "// built server\n");
+
+    assert.deepEqual(addMcpPreset("prism", { projectDir: project }, f.cfg), ["prism"]);
+    assert.deepEqual(loadStoreMcp(f.store).prism, {
+      command: "node",
+      args: [fs.realpathSync(entrypoint)],
+    });
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("adds the LaTeX MCP preset with normalized project and base paths", () => {
+  const f = fixture();
+  try {
+    const project = path.join(f.root, "latex project");
+    const basePath = path.join(f.root, "latex files");
+    fs.mkdirSync(project, { recursive: true });
+    fs.mkdirSync(basePath, { recursive: true });
+    fs.writeFileSync(path.join(project, "latex_server.py"), "# server\n");
+
+    assert.deepEqual(
+      addMcpPreset("latex", { projectDir: project, basePath }, f.cfg),
+      ["latex"],
+    );
+    assert.deepEqual(loadStoreMcp(f.store).latex, {
+      command: "uv",
+      args: ["--directory", fs.realpathSync(project), "run", "latex_server.py"],
+      env: { LATEX_SERVER_BASE_PATH: fs.realpathSync(basePath) },
+    });
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("adds the OpenClaw MCP preset as an argument vector", () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(addMcpPreset("openclaw", {}, f.cfg), ["openclaw"]);
+    assert.deepEqual(loadStoreMcp(f.store).openclaw, {
+      command: "openclaw",
+      args: ["mcp", "serve"],
+    });
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("MCP presets reject missing, invalid, and mismatched paths", () => {
+  const f = fixture();
+  try {
+    const emptyProject = path.join(f.root, "empty-project");
+    const basePath = path.join(f.root, "base");
+    fs.mkdirSync(emptyProject);
+    fs.mkdirSync(basePath);
+
+    assert.throws(
+      () => addMcpPreset("prism", {}, f.cfg),
+      /--project-dir is required/,
+    );
+    assert.throws(
+      () => addMcpPreset("prism", { projectDir: path.join(f.root, "missing") }, f.cfg),
+      /must be an existing directory/,
+    );
+    assert.throws(
+      () => addMcpPreset("prism", { projectDir: emptyProject }, f.cfg),
+      /prism MCP entrypoint not found/,
+    );
+    assert.throws(
+      () => addMcpPreset("latex", { projectDir: emptyProject }, f.cfg),
+      /--base-path is required/,
+    );
+    assert.throws(
+      () => addMcpPreset("latex", { projectDir: emptyProject, basePath }, f.cfg),
+      /latex MCP entrypoint not found/,
+    );
+    assert.throws(
+      () => addMcpPreset("openclaw", { projectDir: emptyProject }, f.cfg),
+      /does not accept project paths/,
+    );
+    assert.throws(() => addMcpPreset("unknown", {}, f.cfg), /Unknown MCP preset/);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("the zed target is also the shared OpenClaw personal-skills target", () => {
+  const f = fixture();
+  try {
+    assert.deepEqual(ALL_TARGETS, ["cursor", "kiro", "zed"]);
+    assert.equal(targetPaths("zed").skillsDir, path.join(f.home, ".agents", "skills"));
+    assert.match(CAPABILITIES.zed.notes ?? "", /OpenClaw/);
+    assert.match(CAPABILITIES.zed.notes ?? "", /no separate OpenClaw target/);
   } finally {
     f.cleanup();
   }
